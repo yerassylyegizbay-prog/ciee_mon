@@ -1,0 +1,76 @@
+name: CIEE Connect monitor
+
+# Each run watches the site for ~5.5 hours (checking every 5 minutes),
+# then exits. The hourly schedule queues the next run, so it is always on.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ciee-monitor
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # only used by the keep-alive step below
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+
+      - name: Cache browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+
+      - name: Install browser
+        run: python -m playwright install --with-deps chromium
+
+      - name: Restore memory of seen offers
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: Watch CIEE Connect
+        env:
+          BEACON_USERNAME: ${{ secrets.BEACON_USERNAME }}
+          BEACON_PASSWORD: ${{ secrets.BEACON_PASSWORD }}
+          BEACON_PARTICIPANT_ID: ${{ secrets.BEACON_PARTICIPANT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CHECK_INTERVAL_MIN: "5"
+          RUN_FOR_MIN: "330"
+        run: python bot.py
+
+      - name: Save memory of seen offers
+        if: always() && hashFiles('state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # GitHub pauses scheduled workflows after 60 days without a commit.
+      - name: Keep alive
+        if: always()
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( ($(date +%s) - last) / 86400 )) -ge 45 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "keep-alive"
+            git push
+          fi

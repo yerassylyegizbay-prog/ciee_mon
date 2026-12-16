@@ -111,6 +111,19 @@ class Telegram:
                     time.sleep(3)
             time.sleep(0.5)
 
+    def send_photo(self, png: bytes, caption: str) -> None:
+        try:
+            r = requests.post(
+                f"{self.url}/sendPhoto",
+                data={"chat_id": self.chat_id, "caption": caption[:1000]},
+                files={"photo": ("page.png", png, "image/png")},
+                timeout=60,
+            )
+            if not r.ok:
+                log.error("Telegram photo error %s: %s", r.status_code, r.text[:300])
+        except requests.RequestException as e:
+            log.warning("Telegram photo failed: %s", e)
+
     def updates(self, offset: int, timeout: int) -> list[dict]:
         try:
             r = requests.get(
@@ -337,6 +350,22 @@ class Beacon:
             self._dismiss_popups()
             return
 
+    def debug_snapshot(self) -> tuple[bytes | None, str, str]:
+        """What the browser sees right now: screenshot, address, start of the text."""
+        p = self.page
+        png, url, text = None, "", ""
+        try:
+            url = p.url
+            text = p.inner_text("body", timeout=5000)
+        except Exception:
+            pass
+        try:
+            png = p.screenshot(full_page=False, timeout=15000)
+        except Exception:
+            pass
+        text = re.sub(r"\n\s*\n+", "\n", text).strip()
+        return png, url, text[:600]
+
     # -- the two pages we read -----------------------------------------------
     def list_hosts(self) -> list[dict]:
         p = self.page
@@ -491,6 +520,7 @@ def run(once: bool) -> None:
     failures = 0
     warned = False
     login_failed = False
+    diag_sent = False
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(
@@ -519,6 +549,18 @@ def run(once: bool) -> None:
             except Exception as e:
                 failures += 1
                 log.exception("Check failed")
+                if not diag_sent:  # once per run: show the user what the bot saw
+                    diag_sent = True
+                    png, url, text = beacon.debug_snapshot()
+                    log.info("Page at failure: %s\n%s", url, text)
+                    caption = (
+                        f"🔍 CIEE bot couldn't read the page.\nAddress: {url}\n"
+                        f"Error: {str(e).splitlines()[0][:200]}\n\nPage text:\n{text[:500]}"
+                    )
+                    if png:
+                        tg.send_photo(png, caption)
+                    else:
+                        tg.send(esc(caption))
                 if failures >= 3 and not warned:
                     tg.send(
                         "⚠️ CIEE bot has failed 3 checks in a row "
